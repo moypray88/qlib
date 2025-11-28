@@ -1,5 +1,7 @@
-# scripts/data_collector/baostock/collector.py
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
 import sys
+import fire
 import baostock as bs
 import pandas as pd
 from typing import Iterable
@@ -9,7 +11,7 @@ from loguru import logger
 CUR_DIR = Path(__file__).resolve().parent
 sys.path.append(str(CUR_DIR.parent.parent))
 
-from data_collector.base import BaseCollector, BaseNormalize, BaseRun
+from data_collector.base import BaseCollector, Normalize, BaseNormalize, BaseRun
 
 
 class BaostockCollectorCN1d(BaseCollector):
@@ -24,8 +26,22 @@ class BaostockCollectorCN1d(BaseCollector):
             delay=0,
             check_data_length=None,
             limit_nums=None,
+            exchange="ALL",  # 交易所属性
     ):
+        """
+        Parameters
+        ----------
+        exchange : str
+            交易所/板块类型，支持：
+            - SH: 上海主板
+            - sz: 深圳主板
+            - ChiNext: 创业板
+            - STAR: 科创板
+            - INDEX: 指数
+            - ALL: 全部A股（默认）
+        """
         bs.login()
+        self.exchange = exchange
         super().__init__(
             save_dir=save_dir,
             start=start,
@@ -39,19 +55,50 @@ class BaostockCollectorCN1d(BaseCollector):
         )
 
     def get_instrument_list(self):
-        """获取所有A股股票列表"""
-        logger.info("Getting A-share stock symbols...")
+        """根据交易所属性获取对应股票列表"""
+        stock_list = []
+        logger.info(f"Getting {self.exchange}  market stock symbols...")
         yesterday = (pd.Timestamp.now() - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
         rs = bs.query_all_stock(day=yesterday)
+
         while (rs.error_code == '0') & rs.next():
             row = rs.get_row_data()
             code = row[0]
             name = row[2]
+
+            # 过滤ST股票
             if "ST" in name.upper():
                 continue
-            stock_list.append(code)
-        logger.info(f"Got {len(stock_list)} symbols")
+            # 根据交易所/板块过滤
+            if self._filter_by_exchange(code):
+                stock_list.append(code)
+
+        logger.info(f"Got {len(stock_list)} symbols for {self.exchange} market")
         return stock_list
+
+    def _filter_by_exchange(self, code: str) -> bool:
+        """根据交易所属性过滤股票代码"""
+        if self.exchange == "SH":
+            # 上海主板：600, 601, 603, 605开头
+            return code.startswith("sh.60")
+        elif self.exchange == "SZ":
+            # 深圳主板：000开头
+            return code.startswith("sz.00")
+        elif self.exchange == "ChiNext":
+            # 创业板：300开头
+            return code.startswith("sz.30")
+        elif self.exchange == "STAR":
+            # 科创板：688开头
+            return code.startswith("sh.68")
+        elif self.exchange == "INDEX":
+            # 指数：以1开头或包含指数标识
+            return code.startswith(("sh.00", "sh.399"))
+        elif self.exchange == "ALL":
+            # 全部A股
+            return True
+        else:
+            logger.warning(f"Unknown exchange: {self.exchange}, returning all stocks")
+            return True
 
     def normalize_symbol(self, symbol):
         return symbol.replace(".", "").upper()
@@ -66,7 +113,7 @@ class BaostockCollectorCN1d(BaseCollector):
             start_date=start_datetime.strftime("%Y-%m-%d"),
             end_date=end_datetime.strftime("%Y-%m-%d"),
             frequency="d",
-            adjustflag="3"  # 3表示不复权  
+            adjustflag="3"  # 3表示不复权
         )
 
         data_list = []
@@ -233,8 +280,90 @@ class Run(BaseRun):
     def default_base_dir(self):
         return CUR_DIR
 
+    def download_all_markets(
+            self,
+            max_collector_count=2,
+            delay=0,
+            start=None,
+            end=None,
+            check_data_length=None,
+            limit_nums=None,
+            skip_all=True,  # 默认跳过ALL，避免重复下载
+    ):
+        """逐一下载各个交易所/板块的数据，避免重复下载"""
+
+        if skip_all:
+            logger.info("skip all markets to avoid duplicate download data.")
+
+        # 更新后的交易所/板块列表
+        markets = [
+            ("SH", "上海主板"),
+            ("SZ", "深圳主板"),
+            ("ChiNext", "创业板"),
+            ("STAR", "科创板"),
+            ("INDEX", "指数")
+        ]
+        for market_code, market_name in markets:
+            logger.info(f"begin to download {market_code} market data.")
+            # 为每个市场创建独立的保存目录
+            market_save_dir = self.source_dir / market_code.lower()
+            market_save_dir.mkdir(parents=True, exist_ok=True)
+
+            # 创建收集器实例
+            collector = BaostockCollectorCN1d(
+                save_dir=market_save_dir,
+                start=start,
+                end=end,
+                interval=self.interval,
+                max_workers=self.max_workers,
+                max_collector_count=max_collector_count,
+                delay=delay,
+                check_data_length=check_data_length,
+                limit_nums=limit_nums,
+                exchange=market_code
+            )
+
+            # 下载数据
+            collector.collector_data()
+            logger.info(f"market {market_code} data is downloaded done.")
+
+        logger.info("all the markets data download done.")
+
+    def normalize_all_markets(
+            self,
+            date_field_name: str = "date",
+            symbol_field_name: str = "symbol"
+    ):
+        """标准化各个交易所/板块的数据"""
+
+        # 更新后的市场列表
+        markets = ["sh", "sz", "chinext", "star", "index"]
+
+        for market in markets:
+            logger.info(f"begin to normalize market({market}) data.")
+            # 源数据目录
+            market_source_dir = self.source_dir / market
+            if not market_source_dir.exists():
+                logger.warning(f"{market} data source directory doesn't exist, ignore it.")
+                continue
+
+            # 标准化数据目录
+            market_normalize_dir = self.normalize_dir / market
+            market_normalize_dir.mkdir(parents=True, exist_ok=True)
+
+            normalizer = Normalize(
+                source_dir=market_source_dir,
+                target_dir=market_normalize_dir,
+                normalize_class=BaostockNormalizeCN1d,
+                max_workers=self.max_workers,
+                date_field_name=date_field_name,
+                symbol_field_name=symbol_field_name
+            )
+
+            # 执行标准化
+            normalizer.normalize()
+        logger.info(f"market {market} normalize data done.")
+
 
 if __name__ == "__main__":
-    import fire
-
     fire.Fire(Run)
