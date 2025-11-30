@@ -78,16 +78,9 @@ class FutureCollector(BaseCollector):
         try:
             # 获取期货主连合约映射
             df = ak.futures_display_main_sina()
-            if self.exchange == "ALL":
-                symbols = [v[0] for v in df.values]
-            elif self.exchange == "SHFE":
-                symbols = [v[0] for v in df.values if v[1].startswith('shfe')]
-            elif self.exchange == "DCE":
-                symbols = [v[0] for v in df.values if v[1].startswith('dce')]
-            elif self.exchange == "CZCE":
-                symbols = [v[0] for v in df.values if v[1].startswith('czce')]
-            elif self.exchange == "INE":
-                symbols = [v[0] for v in df.values if v[1].startswith('ine')]
+            if self.exchange == "all":
+                filters = ["WH0", "JR0", "LR0", "RI0"]
+                symbols = [v[0] for v in df.values if v[0] not in filters]
             else:
                 raise ValueError(f"不支持的交易所: {self.exchange}")
 
@@ -101,7 +94,7 @@ class FutureCollector(BaseCollector):
     def normalize_symbol(self, symbol: str):
         """标准化期货合约代码"""
         # 将交易所代码作为前缀，确保唯一性
-        return f"{self.exchange.lower()}{symbol.upper()}"
+        return symbol.upper()
 
     def get_data(
             self,
@@ -234,8 +227,19 @@ class FutureNormalizeCN:
     """中国期货数据标准化基类"""
 
     def _get_calendar_list(self) -> Iterable[pd.Timestamp]:
-        """获取中国期货交易日历"""
-        return get_calendar_list("ALL")
+        """获取交易日历"""
+        import baostock as bs
+        bs.login()
+        rs = bs.query_trade_dates(
+            start_date="2000-01-01",
+            end_date=pd.Timestamp.now().strftime("%Y-%m-%d")
+        )
+        calendar_list = []
+        while (rs.error_code == '0') & rs.next():
+            row = rs.get_row_data()
+            if row[1] == '1':  # is_trading_day
+                calendar_list.append(pd.Timestamp(row[0]))
+        return calendar_list
 
 
 class FutureNormalizeCN1d(FutureNormalizeCN, FutureNormalize):
@@ -320,10 +324,7 @@ class Run(BaseRun):
             logger.info("跳过ALL市场下载，避免重复")
 
         exchanges = [
-            ("SHFE", "上海期货交易所"),
-            ("DCE", "大连商品交易所"),
-            ("CZCE", "郑州商品交易所"),
-            ("INE", "上海国际能源交易中心")
+            ("all", "全部期货交易所"),
         ]
 
         logger.info("开始逐一下载各交易所期货主连数据...")
@@ -332,7 +333,7 @@ class Run(BaseRun):
             logger.info(f"正在下载{exchange_name}({exchange_code})主连数据...")
 
             # 为每个交易所创建独立的保存目录
-            exchange_save_dir = self.source_dir / exchange_code.lower()
+            exchange_save_dir = self.source_dir
             exchange_save_dir.mkdir(parents=True, exist_ok=True)
 
             # 创建收集器实例
@@ -371,19 +372,18 @@ class Run(BaseRun):
     ):
         """标准化各个交易所的数据"""
 
-        exchanges = ["shfe", "dce", "czce", "ine"]
-
+        exchanges = ["all"]
         for exchange in exchanges:
             logger.info(f"正在标准化{exchange}期货数据...")
 
             # 源数据目录
-            exchange_source_dir = self.source_dir / exchange
+            exchange_source_dir = self.source_dir
             if not exchange_source_dir.exists():
                 logger.warning(f"{exchange}源数据目录不存在，跳过")
                 continue
 
                 # 标准化数据目录
-            exchange_normalize_dir = self.normalize_dir / exchange
+            exchange_normalize_dir = self.normalize_dir
             exchange_normalize_dir.mkdir(parents=True, exist_ok=True)
 
             # 使用 Normalize 类进行目录级别标准化

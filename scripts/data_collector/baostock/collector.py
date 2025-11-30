@@ -53,13 +53,9 @@ class BaostockCollectorCN1d(BaseCollector):
             check_data_length=check_data_length,
             limit_nums=limit_nums,
         )
-
-    def get_instrument_list(self):
-        """根据交易所属性获取对应股票列表"""
+    def _parse_inst_list(self, day):
         stock_list = []
-        logger.info(f"Getting {self.exchange}  market stock symbols...")
-        yesterday = (pd.Timestamp.now() - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
-        rs = bs.query_all_stock(day=yesterday)
+        rs = bs.query_all_stock(day=day)
 
         while (rs.error_code == '0') & rs.next():
             row = rs.get_row_data()
@@ -72,7 +68,16 @@ class BaostockCollectorCN1d(BaseCollector):
             # 根据交易所/板块过滤
             if self._filter_by_exchange(code):
                 stock_list.append(code)
+        return stock_list
 
+    def get_instrument_list(self):
+        """根据交易所属性获取对应股票列表"""
+        logger.info(f"Getting {self.exchange}  market stock symbols...")
+        today = pd.Timestamp.now().strftime("%Y-%m-%d")
+        stock_list = self._parse_inst_list(today)
+        if len(stock_list) == 0:
+            other_day = (pd.Timestamp.now() - pd.Timedelta(days=3)).strftime("%Y-%m-%d")
+            stock_list = self._parse_inst_list(other_day)
         logger.info(f"Got {len(stock_list)} symbols for {self.exchange} market")
         return stock_list
 
